@@ -15,53 +15,98 @@ except ImportError:
     pass
 
 class GooglePlacesNewAPIScraper:
+    """
+    Google Places API (New) scraper 
+
+    IMPORTANT LIMITATIONS:
+    - Reviews are limited to ~5 per place (Google's hard limit)
+    - NO pagination available for reviews in Place Details
+    - Pagination only exists for search operations, not individual place reviews
+    """
+    
     def __init__(self, api_key: str):
         """Initialize the Google Places API (New) client"""
         self.api_key = api_key
         self.base_url = "https://places.googleapis.com/v1/places"
         self.session = requests.Session()
         
-        # Set default headers
+        # Set explicit field mask (Google requires this, '*' is discouraged)
+        self.field_mask = (
+            'id,name,displayName,rating,userRatingCount,formattedAddress,'
+            'nationalPhoneNumber,internationalPhoneNumber,websiteUri,'
+            'googleMapsUri,businessStatus,primaryType,types,location,'
+            'priceLevel,takeout,delivery,dineIn,'
+            'reviews,reviews.rating,reviews.text,reviews.originalText,'
+            'reviews.authorAttribution,reviews.publishTime,reviews.relativePublishTimeDescription'
+        )
+        
         self.session.headers.update({
             'Content-Type': 'application/json',
             'X-Goog-Api-Key': api_key,
-            'X-Goog-FieldMask': '*'  # Request all available fields
+            'X-Goog-FieldMask': self.field_mask
         })
     
-    def get_place_details(self, place_id: str, language_code: str = 'en') -> Dict:
+    def get_place_details(self, place_id: str, language_code: str = 'en', max_retries: int = 3) -> Dict:
         """
-        Get comprehensive place details using the New Places API
+        Get comprehensive place details using the New Places API with retry logic
         """
         url = f"{self.base_url}/{place_id}"
         
-        try:
-            print(f"🌐 Requesting place details for: {place_id}")
-            
-            # Make the API request
-            response = self.session.get(url, params={'languageCode': language_code})
-            response.raise_for_status()
-            
-            place_data = response.json()
-            print(f"✅ Successfully retrieved place data")
-            
-            return place_data
-            
-        except requests.exceptions.HTTPError as e:
-            error_detail = ""
+        for attempt in range(max_retries):
             try:
-                error_data = response.json()
-                error_detail = error_data.get('error', {}).get('message', str(e))
-            except:
-                error_detail = str(e)
-            
-            print(f"❌ HTTP Error: {error_detail}")
-            return {}
-        except requests.exceptions.RequestException as e:
-            print(f"❌ Request Error: {e}")
-            return {}
-        except Exception as e:
-            print(f"❌ Unexpected error: {e}")
-            return {}
+                if attempt > 0:
+                    print(f"🔄 Retry attempt {attempt + 1}/{max_retries}")
+                else:
+                    print(f"🌐 Requesting place details for: {place_id}")
+                
+                # Make the API request
+                response = self.session.get(url, params={'languageCode': language_code})
+                
+                # Handle rate limiting with proper Retry-After header
+                if response.status_code == 429:
+                    retry_after = int(response.headers.get('Retry-After', 60))
+                    print(f"⏳ Rate limited. Waiting {retry_after} seconds before retry...")
+                    time.sleep(retry_after)
+                    continue
+                
+                response.raise_for_status()
+                
+                place_data = response.json()
+                print(f"✅ Successfully retrieved place data")
+                
+                return place_data
+                
+            except requests.exceptions.HTTPError as e:
+                if response.status_code == 429 and attempt < max_retries - 1:
+                    # Rate limiting - will retry
+                    continue
+                
+                error_detail = ""
+                try:
+                    error_data = response.json()
+                    error_detail = error_data.get('error', {}).get('message', str(e))
+                except:
+                    error_detail = str(e)
+                
+                print(f"❌ HTTP Error: {error_detail}")
+                if attempt < max_retries - 1:
+                    print(f"⏳ Waiting 2 seconds before retry...")
+                    time.sleep(2)
+                    continue
+                return {}
+            except requests.exceptions.RequestException as e:
+                print(f"❌ Request Error: {e}")
+                if attempt < max_retries - 1:
+                    print(f"⏳ Waiting 2 seconds before retry...")
+                    time.sleep(2)
+                    continue
+                return {}
+            except Exception as e:
+                print(f"❌ Unexpected error: {e}")
+                return {}
+        
+        print(f"❌ Failed after {max_retries} attempts")
+        return {}
     
     def format_business_info(self, place_data: Dict) -> Dict:
         """
@@ -175,6 +220,7 @@ class GooglePlacesNewAPIScraper:
         Main method to scrape reviews using Google Places API (New)
         """
         print(f"🚀 Fetching place details and reviews for Place ID: {place_id}")
+        print(f"ℹ️  Note: Google Places API limits to ~5 reviews per place (no pagination available)")
         
         place_data = self.get_place_details(place_id, language_code)
         
@@ -213,7 +259,7 @@ class GooglePlacesNewAPIScraper:
             'business_info': business_info,
             'reviews': formatted_reviews,
             'total_scraped': len(formatted_reviews),
-            'api_note': 'Google Places API (New) - Complete review data with author attribution'
+            'api_note': 'Google Places API (New) - Limited to ~5 reviews per place (hard limit)'
         }
 
 def save_reviews(data: Dict, filename_prefix: str = "reviews") -> Dict[str, str]:
@@ -286,7 +332,8 @@ def main():
     print("=" * 70)
     print("🗺️  GOOGLE PLACES API (NEW) REVIEWS SCRAPER")
     print("=" * 70)
-    print("✨ Using the latest Google Places API with comprehensive review data")
+    print("✨ Using explicit field masks and proper retry logic")
+    print("⚠️  Limited to ~5 reviews per place (Google's hard limit)")
     print()
     
     # Initialize scraper
